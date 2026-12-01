@@ -1,0 +1,71 @@
+name: seal-build
+
+on:
+  workflow_dispatch:
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GOPROXY: https://proxy.golang.org,direct
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+      - name: Write module zip helper
+        run: |
+          mkdir -p "$RUNNER_TEMP/helper"
+          cd "$RUNNER_TEMP/helper"
+          cat > main.go <<'GOEOF'
+          package main
+
+          import (
+              "log"
+              "os"
+
+              "golang.org/x/mod/module"
+              "golang.org/x/mod/zip"
+          )
+
+          func main() {
+              dir, path, version, out := os.Args[1], os.Args[2], os.Args[3], os.Args[4]
+              f, err := os.Create(out)
+              if err != nil {
+                  log.Fatal(err)
+              }
+              defer f.Close()
+              if err := zip.CreateFromDir(f, module.Version{Path: path, Version: version}, dir); err != nil {
+                  log.Fatal(err)
+              }
+          }
+          GOEOF
+          go mod init sealhelper
+          go get golang.org/x/mod@v0.24.0
+      - name: Stage module tree
+        run: |
+          mkdir -p "$RUNNER_TEMP/stage"
+          tar -C src --exclude=.git --exclude=.github --exclude=.gitignore -cf - . | tar -C "$RUNNER_TEMP/stage" -xf -
+          # .travis.yml ships in the module zip; restore the upstream v1.1.0 copy
+          # so the CI-only Travis edits never reach the artifact.
+          cd src
+          git cat-file -e 41ac8693c5c10a92ea1ff5ac3a7f95646f6123b0 2>/dev/null || git fetch origin 41ac8693c5c10a92ea1ff5ac3a7f95646f6123b0
+          git show 41ac8693c5c10a92ea1ff5ac3a7f95646f6123b0:.travis.yml > "$RUNNER_TEMP/stage/.travis.yml"
+      - name: Build module zip
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cd "$RUNNER_TEMP/helper"
+          go run . "$RUNNER_TEMP/stage" github.com/Masterminds/goutils v1.1.0 "$GITHUB_WORKSPACE/dist/v1.1.0.zip"
+          unzip -l "$GITHUB_WORKSPACE/dist/v1.1.0.zip"
+          n=$(unzip -Z1 "$GITHUB_WORKSPACE/dist/v1.1.0.zip" | wc -l)
+          test "$n" -eq 13
+      - uses: actions/upload-artifact@v4
+        with:
+          name: goutils-module-zip
+          path: dist/v1.1.0.zip
+          if-no-files-found: error
